@@ -1,0 +1,10 @@
+{
+  "domain": "fire_local_player",
+  "name": "Fire Local Player",
+  "version": "1.0.0",
+  "documentation": "https://example.local/fire_local_player",
+  "requirements": [],
+  "codeowners": [],
+  "config_flow": true,
+  "iot_class": "local_polling"
+}

@@ -1,0 +1,30 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Add Fire Local Player",
+        "description": "Connect to a Fire Local Player device.",
+        "data": {
+          "name": "Name",
+          "host": "Host",
+          "port": "Port"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Failed to connect"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Fire Local Player options",
+        "description": "Configure this player.",
+        "data": {
+          "name": "Friendly name",
+          "poll_interval": "Poll interval"
+        }
+      }
+    }
+  }
+}
