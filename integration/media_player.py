@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import timedelta
 from typing import Any
 
+import aiohttp
 from homeassistant.components import media_source
 from homeassistant.components.media_player import (
     MediaPlayerEntity,
@@ -13,7 +15,6 @@ from homeassistant.components.media_player import (
 from homeassistant.components.media_player.browse_media import async_process_play_media_url
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -69,6 +70,8 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
         self._attr_is_volume_muted = False
         self._status_data: dict[str, Any] = {}
 
+        self._was_available: bool | None = None
+
     @property
     def name(self) -> str:
         return self.entry.options.get(
@@ -101,6 +104,23 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
             and volume <= 0.001
         )
 
+    def _set_available_with_logging(self, available: bool, reason: str | None = None) -> None:
+        previous = self._was_available
+        self._attr_available = available
+        self._was_available = available
+
+        if previous is None:
+            return
+
+        if previous and not available:
+            if reason:
+                _LOGGER.warning("%s became unavailable: %s", self.name, reason)
+            else:
+                _LOGGER.warning("%s became unavailable", self.name)
+
+        elif not previous and available:
+            _LOGGER.info("%s is available again", self.name)
+
     @property
     def device_info(self) -> DeviceInfo:
         manufacturer = self._status_data.get("manufacturer", "Amazon")
@@ -123,17 +143,19 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
         try:
             async with session.get(url, timeout=5) as resp:
                 if resp.status != 200:
-                    self._attr_available = False
+                    self._set_available_with_logging(
+                        False, f"HTTP {resp.status} from {self.host}:{self.port}"
+                    )
                     self._attr_state = MediaPlayerState.OFF
                     return
 
                 data = await resp.json()
                 self._status_data = data
 
-                self._attr_available = (
-                    data.get("status") == "ok"
-                    and bool(data.get("service_running", False))
+                available = data.get("status") == "ok" and bool(
+                    data.get("service_running", False)
                 )
+                self._set_available_with_logging(available)
 
                 self._attr_volume_level = float(data.get("volume", 0.0))
                 self._attr_is_volume_muted = bool(data.get("muted", False))
@@ -152,15 +174,24 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
                 else:
                     self._attr_state = MediaPlayerState.IDLE
 
-        except Exception:
-            _LOGGER.exception(
-                "Failed updating Fire Local Player %s at %s:%s",
-                self.name,
-                self.host,
-                self.port,
-            )
-            self._attr_available = False
+        except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError) as err:
+            self._set_available_with_logging(False, str(err))
             self._attr_state = MediaPlayerState.OFF
+
+        except Exception as err:
+            # Unexpected failure: log once with traceback
+            previous = self._was_available
+            self._attr_available = False
+            self._was_available = False
+            self._attr_state = MediaPlayerState.OFF
+
+            if previous is not False:
+                _LOGGER.exception(
+                    "Unexpected error updating Fire Local Player %s at %s:%s",
+                    self.name,
+                    self.host,
+                    self.port,
+                )
 
     async def async_play_media(
         self,
@@ -170,7 +201,6 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
     ) -> None:
         if self._is_streamer_standby(self._status_data):
             return
-
 
         if media_source.is_media_source_id(media_id):
             play_item = await media_source.async_resolve_media(
@@ -202,15 +232,6 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
         await self.async_update()
         self.async_write_ha_state()
 
-    async def async_turn_on(self) -> None:
-        """No-op for standby/off devices.
-
-        We intentionally do not try to wake Android TV streamers from this
-        integration. Wake-up should be handled by the Android TV integration.
-        """
-        await self.async_update()
-        self.async_write_ha_state()
-    
     async def async_set_volume_level(self, volume: float) -> None:
         session = async_get_clientsession(self.hass)
         url = f"http://{self.host}:{self.port}/volume"
@@ -228,6 +249,10 @@ class FireLocalPlayerEntity(MediaPlayerEntity):
         async with session.post(url, json={"muted": bool(mute)}, timeout=5) as resp:
             resp.raise_for_status()
 
+        await self.async_update()
+        self.async_write_ha_state()
+
+    async def async_turn_on(self) -> None:
         await self.async_update()
         self.async_write_ha_state()
 
